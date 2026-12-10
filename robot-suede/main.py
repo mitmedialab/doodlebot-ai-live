@@ -55,11 +55,15 @@ def send(msg):
 WEBSOCKET_PORT = 8765
 SPEAKER_PORT = 8877
 
+
 def websocket_cmd(cmd, retries=30):
     for attempt in range(retries):
         try:
+            print(hostname)
+            uri = f"ws://localhost:8765"
             with connect(uri) as ws:
-                ...            # existing send/recv code
+                ws.send(cmd)
+                return ws.recv()
             return
         except ConnectionRefusedError:
             time.sleep(1)
