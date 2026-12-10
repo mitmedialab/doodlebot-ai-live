@@ -55,15 +55,15 @@ def send(msg):
 WEBSOCKET_PORT = 8765
 SPEAKER_PORT = 8877
 
-
-def websocket_cmd(cmd):
-
-    print(hostname)
-    uri = f"ws://localhost:8765"
-
-    with connect(uri) as ws:
-        ws.send(cmd)
-        return ws.recv()
+def websocket_cmd(cmd, retries=30):
+    for attempt in range(retries):
+        try:
+            with connect(uri) as ws:
+                ...            # existing send/recv code
+            return
+        except ConnectionRefusedError:
+            time.sleep(1)
+    raise RuntimeError(f"websocket at {uri} never came up")
 
 
 SPEAK_URL = "https://doodlebot.media.mit.edu/speak"
