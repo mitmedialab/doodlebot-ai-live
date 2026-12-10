@@ -40,7 +40,7 @@ marker_map = None
 def send(msg):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.connect((HOST, BLE_PORT))
-        s.sendall(("fromDoodlebotAILive|" + msg + "\n").encode())
+        s.sendall(("fromPi|" + msg + "\n").encode())
 
         while True:
             data = s.recv(1024)
