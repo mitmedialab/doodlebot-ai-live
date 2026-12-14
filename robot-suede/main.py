@@ -653,7 +653,7 @@ if __name__ == "__main__":
     print("hostname", hostname)
     parser = argparse.ArgumentParser(description="Doodlebot client")
     parser.add_argument(
-        "--server", default="https://doodlebot.media.mit.edu", help="server base URL"
+        "--server", default="http://ai-live-main-b939ff.localhost:5173", help="server base URL"
     )
     wait_for_server()
     wait_for_aruco_setup(hostname, 300)
