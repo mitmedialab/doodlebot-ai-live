@@ -19,9 +19,10 @@ import json
 import time
 import wave
 from dataclasses import dataclass, field
-from typing import Literal, Optional, Union
+from typing import Callable, Literal, Optional, Union
 import socket
 import math
+import threading
 import requests
 from collections import deque
 from websockets.sync.client import connect
@@ -373,11 +374,19 @@ def send_command(cmd: str) -> None:
 CM_TO_STEPS = 7.16 * 16
 
 
-def execute_commands(commands: list[DrawingCommand]) -> None:
-    """Issue line/spin/arc commands to the drive + pen, in order."""
+def execute_commands(
+    commands: list[DrawingCommand],
+    on_progress: Optional[Callable[[int], None]] = None,
+) -> None:
+    """Issue line/spin/arc commands to the drive + pen, in order.
+
+    ``on_progress`` is called with how many commands are finished: before each one
+    starts, and once more at the end. It must not block, or the robot pauses."""
     send_command(f"u,0")
     currentPen = 0
-    for cmd in commands:
+    for index, cmd in enumerate(commands):
+        if on_progress is not None:
+            on_progress(index)
         if isinstance(cmd, ArcCommand):
             if cmd.radius == 0:
                 if currentPen == 1:
@@ -407,6 +416,9 @@ def execute_commands(commands: list[DrawingCommand]) -> None:
 
         elif isinstance(cmd, SpinCommand):
             send_command(f"t,0,{-1*cmd.degrees}")
+
+    if on_progress is not None:
+        on_progress(len(commands))
 
 
 # --------------------------------------------------------------------------- #
@@ -503,6 +515,57 @@ class ServerClient:
         )
 
 
+class ProgressReporter:
+    """Tells the server which command the robot is on, from a background thread.
+
+    Purely for people watching their drawing appear, so it never gets in the way of
+    drawing: ``report`` returns at once, failures are only printed, and if the
+    network falls behind, only the newest progress is sent."""
+
+    ATTEMPTS = 3
+    RETRY_SECONDS = 1.0
+
+    def __init__(self, config: Config) -> None:
+        self._name = config.name
+        self._url = f"{config.server_url.rstrip('/')}/api/robots/progress"
+        # Not ServerClient's session: those aren't safe to share between threads.
+        self._session = requests.Session()
+        self._latest: Optional[tuple[str, int]] = None
+        self._changed = threading.Condition()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def report(self, job_id: str, completed: int) -> None:
+        with self._changed:
+            self._latest = (job_id, completed)
+            self._changed.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                while self._latest is None:
+                    self._changed.wait()
+                job_id, completed = self._latest
+                self._latest = None
+            self._send(job_id, completed)
+
+    def _send(self, job_id: str, completed: int) -> None:
+        payload = {"name": self._name, "jobId": job_id, "commandIndex": completed}
+        for attempt in range(self.ATTEMPTS):
+            try:
+                self._session.post(
+                    self._url, json=payload, timeout=3
+                ).raise_for_status()
+                return
+            except requests.RequestException as e:
+                print(f"Failed to report progress: {e}")
+            with self._changed:
+                # Wait before retrying, unless there is newer progress to send.
+                if self._latest is None and attempt < self.ATTEMPTS - 1:
+                    self._changed.wait(self.RETRY_SECONDS)
+                if self._latest is not None:
+                    return
+
+
 # --------------------------------------------------------------------------- #
 # State machine
 # --------------------------------------------------------------------------- #
@@ -548,6 +611,7 @@ def poses_consistent(poses, position_tolerance=50, angle_tolerance=5):
 def run(client: ServerClient) -> None:
     """Run the Locate → Poll → Draw loop forever."""
 
+    progress = ProgressReporter(config)
     current_face = "happy"  # matches the display("(d,h)") at startup
     while True:
         # --- Locate ---------------------------------------------------------
@@ -626,7 +690,10 @@ def run(client: ServerClient) -> None:
         speak("Here we go!", wait=False)
         print(job.navigateTo)
         navigate_to(job.navigateTo, pose)
-        execute_commands(job.commands)
+        execute_commands(
+            job.commands,
+            on_progress=lambda completed: progress.report(job.jobId, completed),
+        )
         if job.exitPose:
             navigate_to(
                 Pose(
